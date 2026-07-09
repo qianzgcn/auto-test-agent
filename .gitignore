@@ -1,0 +1,20 @@
+# ---- Python (agent-service) ----
+__pycache__/
+*.py[cod]
+agent-service/.venv/
+agent-service/.pytest_cache/
+agent-service/*.db
+
+# ---- Secrets ----
+.env
+**/.env
+
+# ---- Node (test-runner, agent-web) ----
+node_modules/
+agent-web/dist/
+
+# ---- Playwright CLI daemon output & test artifacts ----
+test-runner/.playwright-cli/
+test-runner/test-results/
+test-runner/playwright-report/
+test-runner/results.json
