@@ -3,8 +3,9 @@ from __future__ import annotations
 
 from fastapi import APIRouter
 
-from . import cases, runs
+from . import cases, projects, runs
 
 router = APIRouter(prefix="/api/v1")
+router.include_router(projects.router)
 router.include_router(cases.router)
 router.include_router(runs.router)

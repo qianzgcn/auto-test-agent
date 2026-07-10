@@ -1,7 +1,11 @@
-"""生成 + 运行的编排（agentic 探测驱动）：explore → plan → 逐步探测执行 → 拼装 → run。
+"""生成 + 运行的编排（agentic 探测驱动 + 固化脚本直跑）。
 
-与"一次性生成"不同：脚本每一行都来自 playwright-cli **真实操作页面时产出的代码**，
-locator 天然经过真实定位验证。LLM 只负责每步看快照选 ref（交互步）或给唯一 locator（断言步）。
+两种模式，由 ``run_pipeline`` 按用例固化状态自动判定：
+- **生成模式**（``_do_generate_pipeline``）：explore → plan → 逐步探测 → 拼装 → run。
+  生成成功后自动把脚本刷新到「固化位」（``case.pinned_script_path``），供日后固化用。
+- **固化模式**（``_do_pinned_run``）：用例已固化时直接跑固化脚本，跳过 LLM，秒级完成。
+
+``regenerate`` 端点用 ``force_generate=True`` 强制走生成模式（即使已固化），刷新固化脚本。
 """
 from __future__ import annotations
 
@@ -26,8 +30,8 @@ from ..playwright.session import BrowserSession
 from ..runner import executor, reporter
 from ..runner.reporter import RunResult
 from ..schemas.plan import Plan
-from ..schemas.run import RunStatus
-from .case_service import get_case
+from ..schemas.run import RunSource, RunStatus
+from .case_service import get_case, pinned_script_abspath
 
 logger = logging.getLogger(__name__)
 
@@ -49,8 +53,8 @@ def get_run(db: Session, run_id: int) -> Run:
     return run
 
 
-def run_pipeline(run_id: int, case_id: int) -> None:
-    """后台执行完整 pipeline。独立 session，自带异常兜底。"""
+def run_pipeline(run_id: int, case_id: int, *, force_generate: bool = False) -> None:
+    """后台执行。pinned 用例走固化直跑，否则生成；force_generate 强制生成。"""
     with SessionLocal() as db:
         run = db.get(Run, run_id)
         case = db.get(TestCase, case_id)
@@ -58,7 +62,10 @@ def run_pipeline(run_id: int, case_id: int) -> None:
             logger.error("run %s / case %s 不存在，放弃", run_id, case_id)
             return
         try:
-            _do_pipeline(db, run, case)
+            if case.pinned and case.pinned_script_path and not force_generate:
+                _do_pinned_run(db, run, case)
+            else:
+                _do_generate_pipeline(db, run, case)
         except AgentError as e:
             _mark_error(db, run, str(e))
         except Exception as e:
@@ -66,14 +73,39 @@ def run_pipeline(run_id: int, case_id: int) -> None:
             _mark_error(db, run, f"未预期错误: {e}")
 
 
-def _do_pipeline(db: Session, run: Run, case: TestCase) -> None:
-    goto_path = _to_goto_path(case.target_url)
+# --------------------------------------------------------------------------- #
+# 固化模式：直接跑固化脚本
+# --------------------------------------------------------------------------- #
+
+def _do_pinned_run(db: Session, run: Run, case: TestCase) -> None:
+    run.source = RunSource.PINNED
+    script_path = pinned_script_abspath(case)
+    if not script_path.exists():
+        raise GenerationError(f"固化脚本不存在: {script_path}")
+    run.script_path = case.pinned_script_path
+    db.commit()
+
+    _set_status(db, run, RunStatus.RUNNING)
+    proc = executor.run_spec(script_path)
+    _apply_result(db, run, _resolve_result(proc))
+
+
+# --------------------------------------------------------------------------- #
+# 生成模式：agentic 探测驱动
+# --------------------------------------------------------------------------- #
+
+def _do_generate_pipeline(db: Session, run: Run, case: TestCase) -> None:
+    run.source = RunSource.GENERATED
+    db.commit()
+
+    target_url = case.project.base_url
+    goto_path = _to_goto_path(target_url)
     collected: list[str] = []
 
     with BrowserSession() as session:
         # 1. 打开页面 + 初始快照
         _set_status(db, run, RunStatus.EXPLORING)
-        open_result = session.open(case.target_url)
+        open_result = session.open(target_url)
         initial_snapshot = open_result.snapshot_yaml or session.snapshot()
         if not initial_snapshot:
             raise ExplorationError("未拿到页面 accessibility 快照")
@@ -81,7 +113,7 @@ def _do_pipeline(db: Session, run: Run, case: TestCase) -> None:
         # 2. 规划步骤
         _set_status(db, run, RunStatus.PLANNING)
         plan: Plan = planner.plan_steps(
-            case.target_url, case.natural_language, initial_snapshot
+            target_url, case.natural_language, initial_snapshot
         )
 
         # 3. agentic 逐步探测执行
@@ -113,23 +145,38 @@ def _do_pipeline(db: Session, run: Run, case: TestCase) -> None:
     # 4. 拼装脚本（session 已关闭）
     script = test_assembler.assemble(case.name, goto_path, collected)
 
-    # 5. 写文件
+    # 5. 写本次运行脚本
     script_path = _write_script(run.id, script)
     run.script_path = _relpath(script_path)
     db.commit()
 
-    # 6. 运行
+    # 6. 刷新「最新脚本」到固化位（生成即存，不改变 pinned 状态）
+    _refresh_pinned_script(db, case, script)
+
+    # 7. 运行
     _set_status(db, run, RunStatus.RUNNING)
     proc = executor.run_spec(script_path)
-    result = _resolve_result(proc)
+    _apply_result(db, run, _resolve_result(proc))
 
-    # 7. 落库
+
+def _apply_result(db: Session, run: Run, result: RunResult) -> None:
+    """把执行结果落到 run 记录。"""
     run.passed = result.passed
     run.error = result.error
     run.trace_path = result.trace_path
     run.screenshot_path = result.screenshot_path
     run.status = RunStatus.PASSED if result.passed else RunStatus.FAILED
     run.finished_at = datetime.now(UTC)
+    db.commit()
+
+
+def _refresh_pinned_script(db: Session, case: TestCase, script: str) -> None:
+    """把最新生成的脚本写到固化位（generated/pinned/case-{id}.spec.ts）。"""
+    pinned_dir = settings.generated_dir / "pinned"
+    pinned_dir.mkdir(parents=True, exist_ok=True)
+    path = pinned_dir / f"case-{case.id}.spec.ts"
+    path.write_text(script + "\n", encoding="utf-8")
+    case.pinned_script_path = _relpath(path)
     db.commit()
 
 

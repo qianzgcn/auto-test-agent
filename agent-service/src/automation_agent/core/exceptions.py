@@ -41,3 +41,8 @@ class RunnerError(AgentError):
 class NotFoundError(AgentError):
     status_code = 404
     detail = "资源不存在"
+
+
+class ValidationError(AgentError):
+    status_code = 400
+    detail = "业务校验失败"

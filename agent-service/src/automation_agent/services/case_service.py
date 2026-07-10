@@ -1,20 +1,32 @@
-"""用例 CRUD 业务逻辑。
+"""用例 CRUD + 脚本固化业务逻辑。
 
-路由层只做参数校验与调度，真正的数据操作集中在这里，便于复用与测试。
+被测页面地址由项目承载，用例只关心自然语言描述与固化状态。
 """
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from pathlib import Path
+
 from sqlalchemy.orm import Session
 
-from ..core.exceptions import NotFoundError
+from ..config import settings
+from ..core.exceptions import NotFoundError, ValidationError
 from ..db.models import TestCase
 from ..schemas.case import CaseCreate, CaseUpdate
 
-DEFAULT_TARGET_URL = "https://demo.playwright.dev/todomvc/#/"
 
+# --------------------------------------------------------------------------- #
+# CRUD
+# --------------------------------------------------------------------------- #
 
-def list_cases(db: Session) -> list[TestCase]:
-    return db.query(TestCase).order_by(TestCase.id.desc()).all()
+def list_cases(db: Session, project_id: int) -> list[TestCase]:
+    """列出某项目下的用例（按 id 倒序）。"""
+    return (
+        db.query(TestCase)
+        .filter(TestCase.project_id == project_id)
+        .order_by(TestCase.id.desc())
+        .all()
+    )
 
 
 def get_case(db: Session, case_id: int) -> TestCase:
@@ -24,11 +36,11 @@ def get_case(db: Session, case_id: int) -> TestCase:
     return tc
 
 
-def create_case(db: Session, data: CaseCreate) -> TestCase:
+def create_case(db: Session, project_id: int, data: CaseCreate) -> TestCase:
     tc = TestCase(
+        project_id=project_id,
         name=data.name,
         natural_language=data.natural_language,
-        target_url=data.target_url or DEFAULT_TARGET_URL,
     )
     db.add(tc)
     db.commit()
@@ -49,3 +61,38 @@ def delete_case(db: Session, case_id: int) -> None:
     tc = get_case(db, case_id)
     db.delete(tc)
     db.commit()
+
+
+def list_runs(db: Session, case_id: int) -> list:
+    """用例的历史运行记录（relationship 已按 id 倒序）。"""
+    return get_case(db, case_id).runs
+
+
+# --------------------------------------------------------------------------- #
+# 脚本固化
+# --------------------------------------------------------------------------- #
+
+def pin_case(db: Session, case_id: int) -> TestCase:
+    """固化：标记 pinned=true。前提是已有生成脚本。"""
+    tc = get_case(db, case_id)
+    if not tc.pinned_script_path:
+        raise ValidationError(f"用例 {case_id} 还没有生成脚本，请先运行一次")
+    tc.pinned = True
+    tc.pinned_at = datetime.now(UTC)
+    db.commit()
+    db.refresh(tc)
+    return tc
+
+
+def unpin_case(db: Session, case_id: int) -> TestCase:
+    """取消固化。"""
+    tc = get_case(db, case_id)
+    tc.pinned = False
+    db.commit()
+    db.refresh(tc)
+    return tc
+
+
+def pinned_script_abspath(case: TestCase) -> Path:
+    """固化脚本的绝对路径（executor 需要绝对路径）。"""
+    return settings.test_runner_dir.parent / case.pinned_script_path

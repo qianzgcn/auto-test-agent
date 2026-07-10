@@ -1,58 +1,109 @@
 import {
   DeleteOutlined,
   EditOutlined,
+  HistoryOutlined,
   PlayCircleOutlined,
   PlusOutlined,
+  PushpinFilled,
+  PushpinOutlined,
+  ReloadOutlined,
 } from '@ant-design/icons'
 import { useMutation } from '@tanstack/react-query'
-import { Button, Popconfirm, Space, Table, Typography, message } from 'antd'
+import { Button, Popconfirm, Select, Space, Table, Tag, Typography, message } from 'antd'
 import type { TableColumnsType } from 'antd'
-import { useState } from 'react'
-import { runsApi } from './api/client'
-import type { CaseCreate, RunOut, TestCase } from './api/types'
+import { useEffect, useState } from 'react'
+import { casesApi, runsApi } from './api/client'
+import type { CaseCreate, Project, ProjectCreate, TestCase } from './api/types'
+import { CaseDetailDrawer } from './components/CaseDetailDrawer'
 import { CaseFormModal } from './components/CaseFormModal'
-import { RunDrawer } from './components/RunDrawer'
+import { ProjectModal } from './components/ProjectModal'
 import {
   useCases,
   useCreateCase,
   useDeleteCase,
+  usePinCase,
+  useUnpinCase,
   useUpdateCase,
 } from './hooks/useCases'
-import { useRun } from './hooks/useRun'
+import {
+  useCreateProject,
+  useDeleteProject,
+  useProjects,
+  useUpdateProject,
+} from './hooks/useProjects'
 
-/** 用例管理主页：表格 + 新建/编辑模态 + 运行结果抽屉。 */
+/** 主页：项目切换 + 用例表格 + 固化/运行/历史操作 + 详情抽屉。 */
 export default function App() {
-  const { data: cases = [], isLoading } = useCases()
-  const createMut = useCreateCase()
-  const updateMut = useUpdateCase()
-  const deleteMut = useDeleteCase()
+  const { data: projects = [], isLoading: projLoading } = useProjects()
+  const [projectId, setProjectId] = useState<number | undefined>(undefined)
+  // 项目列表加载后默认选第一个
+  useEffect(() => {
+    if (projectId == null && projects.length) setProjectId(projects[0].id)
+  }, [projects, projectId])
+
+  const currentProject = projects.find((p) => p.id === projectId)
+
+  // ---- 项目 ----
+  const [projModalOpen, setProjModalOpen] = useState(false)
+  const [editingProj, setEditingProj] = useState<Project | null>(null)
+  const createProjMut = useCreateProject()
+  const updateProjMut = useUpdateProject()
+  const deleteProjMut = useDeleteProject()
+
+  // ---- 用例 ----
+  const { data: cases = [], isLoading } = useCases(projectId)
+  const createMut = useCreateCase(projectId)
+  const updateMut = useUpdateCase(projectId)
+  const deleteMut = useDeleteCase(projectId)
+  const pinMut = usePinCase(projectId)
+  const unpinMut = useUnpinCase(projectId)
 
   const [modalOpen, setModalOpen] = useState(false)
   const [editing, setEditing] = useState<TestCase | null>(null)
-  const [runId, setRunId] = useState<number | null>(null)
-  const [drawerOpen, setDrawerOpen] = useState(false)
 
-  // 轮询当前 run 的状态（抽屉据此实时刷新）
-  const runQuery = useRun(runId)
-  const run: RunOut | undefined = runQuery.data
+  // ---- 详情抽屉 ----
+  const [detailOpen, setDetailOpen] = useState(false)
+  const [detailCaseId, setDetailCaseId] = useState<number | null>(null)
+  const [detailRunId, setDetailRunId] = useState<number | null>(null)
 
+  const openDetail = (caseId: number, runId: number | null) => {
+    setDetailCaseId(caseId)
+    setDetailRunId(runId)
+    setDetailOpen(true)
+  }
+
+  // 触发运行（智能：已固化走固化脚本，否则 AI 生成）
   const triggerMut = useMutation({
     mutationFn: (caseId: number) => runsApi.trigger(caseId),
-    onSuccess: (data) => {
-      setRunId(data.run_id)
-      setDrawerOpen(true)
+    onSuccess: (data, caseId) => {
       message.success('已提交，后台生成与运行中')
+      openDetail(caseId, data.run_id)
     },
     onError: (e: Error) => message.error(e.message),
   })
 
-  const openCreate = () => {
-    setEditing(null)
-    setModalOpen(true)
-  }
-  const openEdit = (c: TestCase) => {
-    setEditing(c)
-    setModalOpen(true)
+  // 强制重新生成脚本（刷新固化）
+  const regenMut = useMutation({
+    mutationFn: (caseId: number) => casesApi.regenerate(caseId),
+    onSuccess: (data, caseId) => {
+      message.success(data.message)
+      openDetail(caseId, data.run_id)
+    },
+    onError: (e: Error) => message.error(e.message),
+  })
+
+  const handleProjSubmit = (values: ProjectCreate) => {
+    const onDone = () => setProjModalOpen(false)
+    if (editingProj) {
+      updateProjMut.mutate({ id: editingProj.id, body: values }, { onSuccess: onDone })
+    } else {
+      createProjMut.mutate(values, {
+        onSuccess: (p) => {
+          setProjectId(p.id)
+          onDone()
+        },
+      })
+    }
   }
 
   const handleSubmit = (values: CaseCreate) => {
@@ -62,20 +113,30 @@ export default function App() {
   }
 
   const columns: TableColumnsType<TestCase> = [
-    { title: 'ID', dataIndex: 'id', width: 64 },
+    { title: 'ID', dataIndex: 'id', width: 56 },
     { title: '用例名', dataIndex: 'name' },
-    { title: '目标页面', dataIndex: 'target_url', ellipsis: true },
+    {
+      title: '固化',
+      dataIndex: 'pinned',
+      width: 96,
+      render: (p: boolean) =>
+        p ? (
+          <Tag color="blue" icon={<PushpinFilled />}>已固化</Tag>
+        ) : (
+          <Tag>未固化</Tag>
+        ),
+    },
     {
       title: '更新时间',
       dataIndex: 'updated_at',
-      width: 180,
+      width: 170,
       render: (v: string) => new Date(v).toLocaleString(),
     },
     {
       title: '操作',
-      width: 230,
+      width: 380,
       render: (_, c) => (
-        <Space>
+        <Space size="small" wrap>
           <Button
             type="link"
             size="small"
@@ -83,20 +144,63 @@ export default function App() {
             loading={triggerMut.isPending}
             onClick={() => triggerMut.mutate(c.id)}
           >
-            运行
+            {c.pinned ? '运行(固化)' : '运行'}
           </Button>
           <Button
             type="link"
             size="small"
+            icon={<HistoryOutlined />}
+            onClick={() => openDetail(c.id, null)}
+          >
+            详情
+          </Button>
+          {c.pinned ? (
+            <Button
+              type="link"
+              size="small"
+              icon={<PushpinOutlined />}
+              onClick={() => unpinMut.mutate(c.id)}
+            >
+              取消固化
+            </Button>
+          ) : (
+            c.pinned_script_path && (
+              <Button
+                type="link"
+                size="small"
+                icon={<PushpinOutlined />}
+                onClick={() => pinMut.mutate(c.id)}
+              >
+                固化
+              </Button>
+            )
+          )}
+          <Popconfirm
+            title="强制重新生成脚本？"
+            description="走 AI 重新探测生成，成功后刷新固化脚本。"
+            onConfirm={() => regenMut.mutate(c.id)}
+          >
+            <Button
+              type="link"
+              size="small"
+              icon={<ReloadOutlined />}
+              loading={regenMut.isPending}
+            >
+              更新脚本
+            </Button>
+          </Popconfirm>
+          <Button
+            type="link"
+            size="small"
             icon={<EditOutlined />}
-            onClick={() => openEdit(c)}
+            onClick={() => {
+              setEditing(c)
+              setModalOpen(true)
+            }}
           >
             编辑
           </Button>
-          <Popconfirm
-            title="确认删除该用例？"
-            onConfirm={() => deleteMut.mutate(c.id)}
-          >
+          <Popconfirm title="确认删除该用例？" onConfirm={() => deleteMut.mutate(c.id)}>
             <Button type="link" size="small" danger icon={<DeleteOutlined />}>
               删除
             </Button>
@@ -107,12 +211,69 @@ export default function App() {
   ]
 
   return (
-    <div style={{ maxWidth: 1200, margin: '0 auto', padding: 24 }}>
+    <div style={{ maxWidth: 1280, margin: '0 auto', padding: 24 }}>
       <Space style={{ marginBottom: 16, width: '100%', justifyContent: 'space-between' }}>
         <Typography.Title level={3} style={{ margin: 0 }}>
           自动化测试 Agent
         </Typography.Title>
-        <Button type="primary" icon={<PlusOutlined />} onClick={openCreate}>
+        <Space>
+          <Select
+            style={{ width: 220 }}
+            placeholder="选择项目"
+            value={projectId}
+            loading={projLoading}
+            onChange={setProjectId}
+            options={projects.map((p) => ({ value: p.id, label: p.name }))}
+          />
+          <Button
+            icon={<PlusOutlined />}
+            onClick={() => {
+              setEditingProj(null)
+              setProjModalOpen(true)
+            }}
+          >
+            新建项目
+          </Button>
+          {currentProject && (
+            <>
+              <Button
+                onClick={() => {
+                  setEditingProj(currentProject)
+                  setProjModalOpen(true)
+                }}
+              >
+                编辑项目
+              </Button>
+              <Popconfirm
+                title={`删除项目「${currentProject.name}」及其所有用例？`}
+                onConfirm={() => {
+                  deleteProjMut.mutate(currentProject.id)
+                  setProjectId(undefined)
+                }}
+              >
+                <Button danger icon={<DeleteOutlined />} />
+              </Popconfirm>
+            </>
+          )}
+        </Space>
+      </Space>
+
+      {currentProject && (
+        <Typography.Paragraph type="secondary" style={{ margin: '0 0 12px' }}>
+          被测页面：<Typography.Text code>{currentProject.base_url}</Typography.Text>
+        </Typography.Paragraph>
+      )}
+
+      <Space style={{ marginBottom: 12 }}>
+        <Button
+          type="primary"
+          icon={<PlusOutlined />}
+          disabled={!projectId}
+          onClick={() => {
+            setEditing(null)
+            setModalOpen(true)
+          }}
+        >
           新建用例
         </Button>
       </Space>
@@ -123,6 +284,17 @@ export default function App() {
         dataSource={cases}
         columns={columns}
         pagination={{ pageSize: 10 }}
+        locale={{
+          emptyText: projectId ? '该项目下还没有用例' : '请先选择或新建项目',
+        }}
+      />
+
+      <ProjectModal
+        open={projModalOpen}
+        editing={editingProj}
+        loading={createProjMut.isPending || updateProjMut.isPending}
+        onCancel={() => setProjModalOpen(false)}
+        onSubmit={handleProjSubmit}
       />
 
       <CaseFormModal
@@ -133,7 +305,12 @@ export default function App() {
         onSubmit={handleSubmit}
       />
 
-      <RunDrawer open={drawerOpen} run={run} onClose={() => setDrawerOpen(false)} />
+      <CaseDetailDrawer
+        open={detailOpen}
+        caseId={detailCaseId}
+        initialRunId={detailRunId}
+        onClose={() => setDetailOpen(false)}
+      />
     </div>
   )
 }

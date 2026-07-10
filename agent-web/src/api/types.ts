@@ -1,11 +1,30 @@
-// 与后端 schemas/ 对齐的数据类型（字段名沿用后端 snake_case，省去前后端转换）。
+// 与后端 schemas/ 对齐的数据类型（字段名沿用后端 snake_case）。
+
+// ---- 项目 ----
+export interface Project {
+  id: number
+  name: string
+  base_url: string
+  created_at: string
+  updated_at: string
+}
+
+export interface ProjectCreate {
+  name: string
+  base_url: string
+}
+
+export type ProjectUpdate = Partial<ProjectCreate>
 
 // ---- 用例 ----
 export interface TestCase {
   id: number
+  project_id: number
   name: string
   natural_language: string
-  target_url: string
+  pinned: boolean
+  pinned_script_path: string | null
+  pinned_at: string | null
   created_at: string
   updated_at: string
 }
@@ -13,7 +32,6 @@ export interface TestCase {
 export interface CaseCreate {
   name: string
   natural_language: string
-  target_url?: string
 }
 
 export type CaseUpdate = Partial<CaseCreate>
@@ -28,6 +46,8 @@ export type RunStatus =
   | 'passed'
   | 'failed'
   | 'error'
+
+export type RunSource = 'generated' | 'pinned'
 
 export interface PlanStep {
   intent: string
@@ -62,6 +82,7 @@ export interface RunOut {
   id: number
   test_case_id: number
   status: RunStatus
+  source: RunSource
   steps_plan: StepsPlan | null
   script_path: string | null
   passed: boolean | null
@@ -74,6 +95,6 @@ export interface RunOut {
 
 export interface RunCreated {
   run_id: number
-  status: RunStatus
+  status: string
   message: string
 }

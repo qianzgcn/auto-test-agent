@@ -1,4 +1,4 @@
-"""运行（生成+执行）相关的 DTO 与状态常量。"""
+"""运行（生成+执行 / 固化直跑）相关的 DTO 与状态常量。"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -10,7 +10,8 @@ from pydantic import BaseModel, ConfigDict
 class RunStatus:
     """run 的状态枚举（字符串常量）。
 
-    流转：pending → exploring → planning → generating → running → passed/failed/error
+    生成模式：pending → exploring → planning → generating → running → passed/failed/error
+    固化模式：pending → running → passed/failed/error
     """
 
     PENDING = "pending"
@@ -23,12 +24,20 @@ class RunStatus:
     ERROR = "error"
 
 
+class RunSource:
+    """run 的来源。"""
+
+    GENERATED = "generated"  # 走 AI agentic 生成
+    PINNED = "pinned"  # 直接跑固化脚本
+
+
 class RunOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: int
     test_case_id: int
     status: str
+    source: str
     steps_plan: Any | None = None
     script_path: str | None = None
     passed: bool | None = None
