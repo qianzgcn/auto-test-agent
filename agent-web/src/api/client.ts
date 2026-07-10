@@ -2,12 +2,15 @@ import axios from 'axios'
 import type {
   CaseCreate,
   CaseUpdate,
+  GroupCreate,
+  GroupUpdate,
   ProjectCreate,
   ProjectUpdate,
   RunCreated,
   RunOut,
   TestCase,
   Project,
+  Group,
 } from './types'
 
 // baseURL 走 Vite 代理（/api → 后端 :6102）。
@@ -33,22 +36,30 @@ export const projectsApi = {
   update: (id: number, body: ProjectUpdate) =>
     http.patch<Project>(`/projects/${id}`, body).then((r) => r.data),
   remove: (id: number) => http.delete(`/projects/${id}`),
-  // 项目下用例
   cases: (projectId: number) =>
     http.get<TestCase[]>(`/projects/${projectId}/cases`).then((r) => r.data),
   createCase: (projectId: number, body: CaseCreate) =>
     http.post<TestCase>(`/projects/${projectId}/cases`, body).then((r) => r.data),
 }
 
-// ---- 用例（单条操作 + 历史 runs + 固化）----
+// ---- 分组 ----
+export const groupsApi = {
+  list: (projectId: number) =>
+    http.get<Group[]>(`/projects/${projectId}/groups`).then((r) => r.data),
+  create: (projectId: number, body: GroupCreate) =>
+    http.post<Group>(`/projects/${projectId}/groups`, body).then((r) => r.data),
+  update: (id: number, body: GroupUpdate) =>
+    http.patch<Group>(`/groups/${id}`, body).then((r) => r.data),
+  remove: (id: number) => http.delete(`/groups/${id}`),
+}
+
+// ---- 用例（单条操作 + 历史 runs + 重新生成）----
 export const casesApi = {
   get: (id: number) => http.get<TestCase>(`/cases/${id}`).then((r) => r.data),
   update: (id: number, body: CaseUpdate) =>
     http.patch<TestCase>(`/cases/${id}`, body).then((r) => r.data),
   remove: (id: number) => http.delete(`/cases/${id}`),
   runs: (id: number) => http.get<RunOut[]>(`/cases/${id}/runs`).then((r) => r.data),
-  pin: (id: number) => http.post<TestCase>(`/cases/${id}/pin`).then((r) => r.data),
-  unpin: (id: number) => http.post<TestCase>(`/cases/${id}/unpin`).then((r) => r.data),
   regenerate: (id: number) =>
     http.post<RunCreated>(`/cases/${id}/regenerate`).then((r) => r.data),
 }

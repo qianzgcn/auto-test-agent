@@ -16,25 +16,52 @@ export interface ProjectCreate {
 
 export type ProjectUpdate = Partial<ProjectCreate>
 
-// ---- 用例 ----
-export interface TestCase {
+// ---- 分组 ----
+export interface Group {
   id: number
   project_id: number
   name: string
+  created_at: string
+}
+
+export interface GroupCreate {
+  name: string
+}
+
+export type GroupUpdate = Partial<GroupCreate>
+
+// ---- 用例（CaseOut 含最近一次 run 的聚合字段）----
+export interface TestCase {
+  id: number
+  project_id: number
+  group_id: number | null
+  group_name: string | null
+  name: string
   natural_language: string
-  pinned: boolean
-  pinned_script_path: string | null
-  pinned_at: string | null
+  need_generate: boolean
+  saved_script_path: string | null
+  saved_at: string | null
   created_at: string
   updated_at: string
+  // 最近一次 run 的聚合
+  last_run_status: string | null
+  last_run_at: string | null
+  last_generate_duration_ms: number | null
+  last_run_duration_ms: number | null
 }
 
 export interface CaseCreate {
   name: string
   natural_language: string
+  group_id?: number | null
 }
 
-export type CaseUpdate = Partial<CaseCreate>
+export interface CaseUpdate {
+  name?: string
+  natural_language?: string
+  group_id?: number | null
+  need_generate?: boolean
+}
 
 // ---- 运行 ----
 export type RunStatus =
@@ -47,7 +74,7 @@ export type RunStatus =
   | 'failed'
   | 'error'
 
-export type RunSource = 'generated' | 'pinned'
+export type RunSource = 'generated' | 'saved'
 
 export interface PlanStep {
   intent: string
@@ -56,7 +83,6 @@ export interface PlanStep {
   value?: string
 }
 
-// locator_agent 对单步的决策（agentic 探测的产物）
 export interface StepDecision {
   kind: 'interact' | 'assert' | 'skip'
   ref?: string
@@ -72,7 +98,6 @@ export interface DecisionLog {
   decision: StepDecision
 }
 
-// 后端 run.steps_plan 实际结构：{ plan: {steps}, decisions: [...] }
 export interface StepsPlan {
   plan: { steps: PlanStep[] }
   decisions?: DecisionLog[]
@@ -83,6 +108,8 @@ export interface RunOut {
   test_case_id: number
   status: RunStatus
   source: RunSource
+  generate_duration_ms: number | null
+  run_duration_ms: number | null
   steps_plan: StepsPlan | null
   script_path: string | null
   passed: boolean | null

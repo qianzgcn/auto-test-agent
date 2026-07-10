@@ -1,4 +1,4 @@
-"""运行（生成+执行 / 固化直跑）相关的 DTO 与状态常量。"""
+"""运行（生成+执行 / 保存脚本直跑）相关的 DTO 与状态常量。"""
 from __future__ import annotations
 
 from datetime import datetime
@@ -11,7 +11,7 @@ class RunStatus:
     """run 的状态枚举（字符串常量）。
 
     生成模式：pending → exploring → planning → generating → running → passed/failed/error
-    固化模式：pending → running → passed/failed/error
+    保存模式：pending → running → passed/failed/error
     """
 
     PENDING = "pending"
@@ -28,7 +28,7 @@ class RunSource:
     """run 的来源。"""
 
     GENERATED = "generated"  # 走 AI agentic 生成
-    PINNED = "pinned"  # 直接跑固化脚本
+    SAVED = "saved"  # 直接跑保存的脚本
 
 
 class RunOut(BaseModel):
@@ -38,6 +38,8 @@ class RunOut(BaseModel):
     test_case_id: int
     status: str
     source: str
+    generate_duration_ms: int | None = None
+    run_duration_ms: int | None = None
     steps_plan: Any | None = None
     script_path: str | None = None
     passed: bool | None = None

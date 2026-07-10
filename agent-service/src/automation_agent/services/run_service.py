@@ -1,15 +1,19 @@
-"""生成 + 运行的编排（agentic 探测驱动 + 固化脚本直跑）。
+"""生成 + 运行的编排（agentic 探测驱动 + 保存脚本直跑）。
 
-两种模式，由 ``run_pipeline`` 按用例固化状态自动判定：
+两种模式，由 ``run_pipeline`` 按用例状态自动判定：
 - **生成模式**（``_do_generate_pipeline``）：explore → plan → 逐步探测 → 拼装 → run。
-  生成成功后自动把脚本刷新到「固化位」（``case.pinned_script_path``），供日后固化用。
-- **固化模式**（``_do_pinned_run``）：用例已固化时直接跑固化脚本，跳过 LLM，秒级完成。
+  生成成功后把脚本保存到 ``saved/case-{id}.spec.ts``，并置 ``need_generate=False``
+  （脚本有了 → 默认下次不再生成）。记录 generate_duration_ms 与 run_duration_ms。
+- **保存模式**（``_do_saved_run``）：``need_generate=False`` 且有保存脚本时，直接跑保存脚本，
+  跳过 LLM，秒级完成。source=saved，仅记 run_duration_ms。
 
-``regenerate`` 端点用 ``force_generate=True`` 强制走生成模式（即使已固化），刷新固化脚本。
+判定：``not need_generate and saved_script_path`` → 保存模式；否则生成模式。
+``regenerate`` 端点用 ``force_generate=True`` 强制生成模式（刷新脚本，置 need_generate=False）。
 """
 from __future__ import annotations
 
 import logging
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlparse
@@ -31,7 +35,7 @@ from ..runner import executor, reporter
 from ..runner.reporter import RunResult
 from ..schemas.plan import Plan
 from ..schemas.run import RunSource, RunStatus
-from .case_service import get_case, pinned_script_abspath
+from .case_service import get_case, saved_script_abspath
 
 logger = logging.getLogger(__name__)
 
@@ -54,7 +58,7 @@ def get_run(db: Session, run_id: int) -> Run:
 
 
 def run_pipeline(run_id: int, case_id: int, *, force_generate: bool = False) -> None:
-    """后台执行。pinned 用例走固化直跑，否则生成；force_generate 强制生成。"""
+    """后台执行。有保存脚本且不需生成 → 保存直跑；否则生成。force_generate 强制生成。"""
     with SessionLocal() as db:
         run = db.get(Run, run_id)
         case = db.get(TestCase, case_id)
@@ -62,8 +66,12 @@ def run_pipeline(run_id: int, case_id: int, *, force_generate: bool = False) -> 
             logger.error("run %s / case %s 不存在，放弃", run_id, case_id)
             return
         try:
-            if case.pinned and case.pinned_script_path and not force_generate:
-                _do_pinned_run(db, run, case)
+            if (
+                not case.need_generate
+                and case.saved_script_path
+                and not force_generate
+            ):
+                _do_saved_run(db, run, case)
             else:
                 _do_generate_pipeline(db, run, case)
         except AgentError as e:
@@ -74,19 +82,21 @@ def run_pipeline(run_id: int, case_id: int, *, force_generate: bool = False) -> 
 
 
 # --------------------------------------------------------------------------- #
-# 固化模式：直接跑固化脚本
+# 保存模式：直接跑保存的脚本
 # --------------------------------------------------------------------------- #
 
-def _do_pinned_run(db: Session, run: Run, case: TestCase) -> None:
-    run.source = RunSource.PINNED
-    script_path = pinned_script_abspath(case)
+def _do_saved_run(db: Session, run: Run, case: TestCase) -> None:
+    run.source = RunSource.SAVED
+    script_path = saved_script_abspath(case)
     if not script_path.exists():
-        raise GenerationError(f"固化脚本不存在: {script_path}")
-    run.script_path = case.pinned_script_path
+        raise GenerationError(f"保存的脚本不存在: {script_path}")
+    run.script_path = case.saved_script_path
     db.commit()
 
+    t0 = time.monotonic()
     _set_status(db, run, RunStatus.RUNNING)
     proc = executor.run_spec(script_path)
+    run.run_duration_ms = int((time.monotonic() - t0) * 1000)
     _apply_result(db, run, _resolve_result(proc))
 
 
@@ -101,6 +111,7 @@ def _do_generate_pipeline(db: Session, run: Run, case: TestCase) -> None:
     target_url = case.project.base_url
     goto_path = _to_goto_path(target_url)
     collected: list[str] = []
+    gen_t0 = time.monotonic()  # 探索 + 规划 + 生成 阶段计时起点
 
     with BrowserSession() as session:
         # 1. 打开页面 + 初始快照
@@ -142,6 +153,10 @@ def _do_generate_pipeline(db: Session, run: Run, case: TestCase) -> None:
         run.steps_plan = {"plan": plan.model_dump(), "decisions": decisions_log}
         db.commit()
 
+    # 生成阶段耗时（探索+规划+生成）
+    run.generate_duration_ms = int((time.monotonic() - gen_t0) * 1000)
+    db.commit()
+
     # 4. 拼装脚本（session 已关闭）
     script = test_assembler.assemble(case.name, goto_path, collected)
 
@@ -150,12 +165,14 @@ def _do_generate_pipeline(db: Session, run: Run, case: TestCase) -> None:
     run.script_path = _relpath(script_path)
     db.commit()
 
-    # 6. 刷新「最新脚本」到固化位（生成即存，不改变 pinned 状态）
-    _refresh_pinned_script(db, case, script)
+    # 6. 保存脚本（生成即存）+ 置 need_generate=False
+    _refresh_saved_script(db, case, script)
 
     # 7. 运行
+    run_t0 = time.monotonic()
     _set_status(db, run, RunStatus.RUNNING)
     proc = executor.run_spec(script_path)
+    run.run_duration_ms = int((time.monotonic() - run_t0) * 1000)
     _apply_result(db, run, _resolve_result(proc))
 
 
@@ -170,13 +187,15 @@ def _apply_result(db: Session, run: Run, result: RunResult) -> None:
     db.commit()
 
 
-def _refresh_pinned_script(db: Session, case: TestCase, script: str) -> None:
-    """把最新生成的脚本写到固化位（generated/pinned/case-{id}.spec.ts）。"""
-    pinned_dir = settings.generated_dir / "pinned"
-    pinned_dir.mkdir(parents=True, exist_ok=True)
-    path = pinned_dir / f"case-{case.id}.spec.ts"
+def _refresh_saved_script(db: Session, case: TestCase, script: str) -> None:
+    """把最新生成的脚本保存到 saved/case-{id}.spec.ts，并置 need_generate=False。"""
+    saved_dir = settings.generated_dir / "saved"
+    saved_dir.mkdir(parents=True, exist_ok=True)
+    path = saved_dir / f"case-{case.id}.spec.ts"
     path.write_text(script + "\n", encoding="utf-8")
-    case.pinned_script_path = _relpath(path)
+    case.saved_script_path = _relpath(path)
+    case.saved_at = datetime.now(UTC)
+    case.need_generate = False  # 脚本已存，默认下次不再生成
     db.commit()
 
 
